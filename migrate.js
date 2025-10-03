@@ -2,20 +2,52 @@
 // Usage: node migrate.js
 
 const { createClient } = require('@supabase/supabase-js');
-require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
+
+// Charger les variables d'environnement depuis .env.local
+function loadEnv() {
+  try {
+    const envPath = path.join(__dirname, '.env.local');
+    if (fs.existsSync(envPath)) {
+      const envContent = fs.readFileSync(envPath, 'utf8');
+      const envLines = envContent.split('\n');
+      
+      envLines.forEach(line => {
+        if (line && !line.startsWith('#')) {
+          const [key, value] = line.split('=');
+          if (key && value) {
+            process.env[key.trim()] = value.trim();
+          }
+        }
+      });
+    }
+  } catch (error) {
+    console.error('❌ Erreur lors du chargement de .env.local:', error.message);
+  }
+}
+
+// Charger les variables d'environnement
+loadEnv();
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
 if (!supabaseUrl || !supabaseServiceKey) {
   console.error('❌ Variables d\'environnement manquantes');
-  console.error('Assurez-vous d\'avoir configuré:');
+  console.error('Assurez-vous d\'avoir configuré dans .env.local:');
   console.error('- NEXT_PUBLIC_SUPABASE_URL');
   console.error('- SUPABASE_SERVICE_ROLE_KEY');
+  console.error('\n💡 Vérifiez que le fichier .env.local existe et contient ces variables');
   process.exit(1);
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceKey);
+const supabase = createClient(supabaseUrl, supabaseServiceKey, {
+  auth: {
+    autoRefreshToken: false,
+    persistSession: false
+  }
+});
 
 // Données initiales
 const initialElections = [

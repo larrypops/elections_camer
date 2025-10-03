@@ -263,7 +263,7 @@ export default function InputResultsPage() {
             const rowData: { [key: string]: string } = header.reduce((obj, h, i) => {
                 obj[h] = values[i];
                 return obj;
-            }, {});
+            }, {} as { [key: string]: string });
 
             const candidateResults: { name: string, votes: number }[] = [];
             header.forEach((h, i) => {
