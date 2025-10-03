@@ -63,14 +63,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Realtime pour auto-refresh (équiv. onSnapshot)
     const tables = ['elections', 'stations', 'candidates', 'results', 'users'];
-    tables.forEach(table => {
-      supabase
+    const channels = tables.map(table => {
+      return supabase
         .channel(`${table}-changes`)
-        .on('postgres_changes', { event: '*', schema: 'public', table }, loadAllData)
+        .on('postgres_changes', { event: '*', schema: 'public', table }, () => loadAllData())
         .subscribe();
     });
 
-    return () => supabase.removeAllChannels();
+    return () => {
+      channels.forEach(channel => supabase.removeChannel(channel));
+    };
   }, []);
 
   const loadAllData = async () => {
@@ -121,7 +123,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
           timestamp: new Date(Date.now() - (i * 1000 * 60 * 60 * 24)).toISOString(),
           submittedBy: 'Système'
         }));
-        const { error } = await supabase.from('results').insert(mockData.map(m => ({ ...m, id: `result-mock-${i}` })));
+        const { error } = await supabase.from('results').insert(mockData.map((m, index) => ({ ...m, id: `result-mock-${index}` })));
         if (error) console.error('Erreur insert results:', error);
         else ({ data: fetchedResults } = await supabase.from('results').select('*').order('timestamp', { ascending: false }));
       }

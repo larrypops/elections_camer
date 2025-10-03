@@ -4,13 +4,14 @@ import type { ReactNode } from 'react';
 import { createContext, useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import type { User } from '@/lib/types';
-import { supabase } from '@/lib/supabase';  // Nouveau : Client Supabase
+import { supabase } from '@/lib/supabase';
 
 interface AuthContextType {
   user: User | null;
   loading: boolean;
-  login: (email: string, password: string) => void;
-  logout: () => void;
+  login: (email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  signUp: (email: string, password: string, name: string, role: string) => Promise<void>;
 }
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -21,78 +22,164 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
 
   useEffect(() => {
-    // Récup session Supabase (équiv. localStorage)
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.user) {
-        fetchUserDetails(session.user.id).then(setUser);
-      } else {
-        // Fallback localStorage pour compat (optionnel, retire en prod)
-        try {
-          const storedUser = localStorage.getItem('elections-camer-user');
-          if (storedUser) setUser(JSON.parse(storedUser));
-        } catch (error) {
-          console.error('Failed to parse user from localStorage', error);
-          localStorage.removeItem('elections-camer-user');
+    // Récupérer la session initiale
+    const initializeAuth = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        
+        if (session?.user) {
+          await fetchUserDetails(session.user.id);
         }
+      } catch (error) {
+        console.error('Erreur initialisation auth:', error);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
-    });
+    };
 
-    // Listener realtime pour changes auth
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (event === 'SIGNED_IN' && session?.user) {
-        await fetchUserDetails(session.user.id).then(setUser);
-      } else if (event === 'SIGNED_OUT') {
-        setUser(null);
-        localStorage.removeItem('elections-camer-user');
+    initializeAuth();
+
+    // Écouter les changements d'état d'authentification
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(
+      async (event, session) => {
+        console.log('Auth state changed:', event, session?.user?.email);
+        
+        if (event === 'SIGNED_IN' && session?.user) {
+          await fetchUserDetails(session.user.id);
+        } else if (event === 'SIGNED_OUT') {
+          setUser(null);
+          localStorage.removeItem('elections-camer-user');
+        } else if (event === 'USER_UPDATED' && session?.user) {
+          await fetchUserDetails(session.user.id);
+        }
+        
+        setLoading(false);
       }
-      setLoading(false);
-    });
+    );
 
     return () => subscription.unsubscribe();
   }, [router]);
 
-  const fetchUserDetails = async (supabaseUserId: string) => {
-    const { data: supabaseUser } = await supabase.auth.getUser(supabaseUserId);
-    if (!supabaseUser.user) return null;
+  const fetchUserDetails = async (userId: string) => {
+    try {
+      // Récupérer les détails de l'utilisateur depuis la table users
+      const { data: userDetails, error } = await supabase
+        .from('users')
+        .select('*')
+        .eq('id', userId)
+        .single();
 
-    // Fetch détails de table 'users' (role, name, etc.)
-    const { data: userDetails } = await supabase
-      .from('users')
-      .select('*')
-      .eq('id', supabaseUser.user.id)  // Lie à Supabase user.id
-      .single();
+      if (error) {
+        console.error('Erreur récupération user details:', error);
+        return null;
+      }
 
-    if (userDetails) {
-      const fullUser: User = {
-        ...userDetails,
-        avatar: userDetails.avatar || `https://i.pravatar.cc/150?u=${userDetails.id}`,
-      };
-      localStorage.setItem('elections-camer-user', JSON.stringify(fullUser));  // Compat
-      return fullUser;
+      if (userDetails) {
+        const fullUser: User = {
+          ...userDetails,
+          avatar: userDetails.avatar || `https://i.pravatar.cc/150?u=${userDetails.id}`,
+        };
+        
+        // Stocker en localStorage pour compatibilité (optionnel)
+        localStorage.setItem('elections-camer-user', JSON.stringify(fullUser));
+        setUser(fullUser);
+        return fullUser;
+      }
+      
+      return null;
+    } catch (error) {
+      console.error('Erreur fetchUserDetails:', error);
+      return null;
     }
-    return null;
   };
 
   const login = useCallback(async (email: string, password: string) => {
-    const { data: { session }, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      throw new Error('Identifiants invalides.');  // Ou error.message pour détails
+    setLoading(true);
+    
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({ 
+        email, 
+        password 
+      });
+
+      if (error) {
+        throw new Error(error.message || 'Identifiants invalides.');
+      }
+
+      if (data.session) {
+        // Attendre que le listener onAuthStateChange mette à jour l'utilisateur
+        await new Promise(resolve => setTimeout(resolve, 500));
+        router.push('/dashboard');
+      }
+    } catch (error) {
+      setLoading(false);
+      throw error;
     }
-    if (session) {
-      // Auto-fetch via listener
-      router.push('/dashboard');
+  }, [router]);
+
+  const signUp = useCallback(async (email: string, password: string, name: string, role: string) => {
+    setLoading(true);
+    
+    try {
+      // Créer l'utilisateur dans Supabase Auth
+      const { data: authData, error: authError } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            name,
+            role
+          }
+        }
+      });
+
+      if (authError) {
+        throw new Error(authError.message || 'Erreur lors de la création du compte.');
+      }
+
+      if (authData.user) {
+        // Créer l'utilisateur dans la table users
+        const { error: userError } = await supabase
+          .from('users')
+          .insert({
+            id: authData.user.id,
+            name,
+            email,
+            role,
+            avatar: `https://i.pravatar.cc/150?u=${authData.user.id}`
+          });
+
+        if (userError) {
+          throw new Error('Erreur lors de la création du profil utilisateur.');
+        }
+
+        // Rediriger vers la page de connexion
+        router.push('/login?message=Compte créé avec succès. Veuillez vous connecter.');
+      }
+    } catch (error) {
+      setLoading(false);
+      throw error;
     }
   }, [router]);
 
   const logout = useCallback(async () => {
-    await supabase.auth.signOut();
-    localStorage.removeItem('elections-camer-user');
-    setUser(null);
-    router.push('/login');
+    try {
+      await supabase.auth.signOut();
+      setUser(null);
+      localStorage.removeItem('elections-camer-user');
+      router.push('/login');
+    } catch (error) {
+      console.error('Erreur lors de la déconnexion:', error);
+    }
   }, [router]);
 
-  const value = { user, loading, login, logout };
+  const value = { 
+    user, 
+    loading, 
+    login, 
+    logout, 
+    signUp 
+  };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
